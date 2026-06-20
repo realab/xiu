@@ -8,3 +8,6 @@
 debug/
 target/
 .vscode/
+
+# Runtime HLS output
+/live/

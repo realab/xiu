@@ -158,9 +158,16 @@ impl PesMuxer {
             self.bytes_writer.write_u8(b18)?;
         }
 
-        if define::epsi_stream_type::PSI_STREAM_H264 == stream_data.codec_id && !h264_h265_with_aud
+        if (define::epsi_stream_type::PSI_STREAM_H264 == stream_data.codec_id
+            || define::epsi_stream_type::PSI_STREAM_H265 == stream_data.codec_id)
+            && !h264_h265_with_aud
         {
-            let header: [u8; 6] = [0x00, 0x00, 0x00, 0x01, 0x09, 0xF0];
+            let header: [u8; 6] =
+                if define::epsi_stream_type::PSI_STREAM_H265 == stream_data.codec_id {
+                    [0x00, 0x00, 0x00, 0x01, 0x46, 0x01]
+                } else {
+                    [0x00, 0x00, 0x00, 0x01, 0x09, 0xF0]
+                };
             self.bytes_writer.write(&header)?;
         }
 

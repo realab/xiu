@@ -161,15 +161,26 @@ impl Cache {
             self.video_timestamp = timestamp;
 
             if let Some(statistic_data_sender) = &self.statistic_data_sender {
-                let mut avc_processor = Mpeg4AvcProcessor::default();
-                avc_processor.decoder_configuration_record_load(&mut reader)?;
+                let statistic_video_codec = if tag_header.codec_id == define::AvcCodecId::H264 as u8
+                {
+                    let mut avc_processor = Mpeg4AvcProcessor::default();
+                    avc_processor.decoder_configuration_record_load(&mut reader)?;
 
-                let statistic_video_codec = StatisticData::VideoCodec {
-                    codec: define::AvcCodecId::H264,
-                    profile: define::u8_2_avc_profile(avc_processor.mpeg4_avc.profile),
-                    level: define::u8_2_avc_level(avc_processor.mpeg4_avc.level),
-                    width: avc_processor.mpeg4_avc.width,
-                    height: avc_processor.mpeg4_avc.height,
+                    StatisticData::VideoCodec {
+                        codec: define::AvcCodecId::H264,
+                        profile: define::u8_2_avc_profile(avc_processor.mpeg4_avc.profile),
+                        level: define::u8_2_avc_level(avc_processor.mpeg4_avc.level),
+                        width: avc_processor.mpeg4_avc.width,
+                        height: avc_processor.mpeg4_avc.height,
+                    }
+                } else {
+                    StatisticData::VideoCodec {
+                        codec: define::u8_2_avc_codec_id(tag_header.codec_id),
+                        profile: define::AvcProfile::UNKNOWN,
+                        level: define::AvcLevel::UNKNOWN,
+                        width: 0,
+                        height: 0,
+                    }
                 };
                 if let Err(err) = statistic_data_sender.send(statistic_video_codec) {
                     log::error!("send statistic_data err: {}", err);

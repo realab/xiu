@@ -32,6 +32,7 @@ use {
         utils::Uuid,
     },
     tokio::sync::{mpsc, Mutex},
+    xflv::flv_tag_header::normalize_legacy_hevc_video_tag,
 };
 
 pub struct Common {
@@ -161,6 +162,7 @@ impl Common {
     }
 
     pub async fn send_video(&mut self, data: BytesMut, timestamp: u32) -> Result<(), SessionError> {
+        let data = normalize_legacy_hevc_video_tag(data);
         let mut chunk_info = ChunkInfo::new(
             csid_type::VIDEO,
             chunk_type::TYPE_0,

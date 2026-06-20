@@ -117,7 +117,11 @@ impl Marshal<Result<BytesMut, FlvMuxerError>> for AudioTagHeader {
     }
 }
 
-#[derive(Clone)]
+const ENHANCED_VIDEO_TAG_HEADER: u8 = 0x80;
+const VIDEO_FRAME_TYPE_MASK: u8 = 0x70;
+const VIDEO_PACKET_TYPE_MASK: u8 = 0x0f;
+
+#[derive(Clone, Debug)]
 pub struct VideoTagHeader {
     /*
         1: keyframe (for AVC, a seekable frame)
@@ -138,6 +142,9 @@ pub struct VideoTagHeader {
         12: HEVC
     */
     pub codec_id: u8,
+    pub is_enhanced: bool,
+    pub video_packet_type: u8,
+    pub fourcc: Option<[u8; 4]>,
     /*
         0: AVC sequence header
         1: AVC NALU
@@ -152,6 +159,9 @@ impl VideoTagHeader {
         VideoTagHeader {
             frame_type: 0,
             codec_id: 0,
+            is_enhanced: false,
+            video_packet_type: 0,
+            fourcc: None,
             avc_packet_type: 0,
             composition_time: 0,
         }
@@ -166,6 +176,29 @@ impl Unmarshal<&mut BytesReader, Result<Self, FlvDemuxerError>> for VideoTagHead
         let mut tag_header = VideoTagHeader::defalut();
 
         let flags = reader.read_u8()?;
+
+        if flags & ENHANCED_VIDEO_TAG_HEADER != 0 {
+            tag_header.is_enhanced = true;
+            tag_header.frame_type = (flags & VIDEO_FRAME_TYPE_MASK) >> 4;
+            tag_header.video_packet_type = flags & VIDEO_PACKET_TYPE_MASK;
+            tag_header.avc_packet_type = tag_header.video_packet_type;
+
+            let fourcc = reader.read_bytes(4)?;
+            let fourcc = [fourcc[0], fourcc[1], fourcc[2], fourcc[3]];
+            tag_header.codec_id = match fourcc {
+                define::fourcc::AVC1 | define::fourcc::AVC3 => define::AvcCodecId::H264 as u8,
+                define::fourcc::HEV1 | define::fourcc::HVC1 => define::AvcCodecId::HEVC as u8,
+                _ => define::AvcCodecId::UNKNOWN as u8,
+            };
+            tag_header.fourcc = Some(fourcc);
+
+            if tag_header.video_packet_type == define::enhanced_video_packet_type::CODED_FRAMES {
+                tag_header.composition_time = read_i24(reader)?;
+            }
+
+            return Ok(tag_header);
+        }
+
         tag_header.frame_type = flags >> 4;
         tag_header.codec_id = flags & 0x0f;
 
@@ -173,21 +206,11 @@ impl Unmarshal<&mut BytesReader, Result<Self, FlvDemuxerError>> for VideoTagHead
             || tag_header.codec_id == define::AvcCodecId::HEVC as u8
         {
             tag_header.avc_packet_type = reader.read_u8()?;
+            tag_header.video_packet_type = tag_header.avc_packet_type;
             tag_header.composition_time = 0;
 
             //bigend 3bytes
-            for _ in 0..3 {
-                let time = reader.read_u8()?;
-                //print!("==time0=={}\n", time);
-                //print!("==time1=={}\n", self.tag.composition_time);
-                tag_header.composition_time = (tag_header.composition_time << 8) + time as i32;
-            }
-            //transfer to signed i24
-            if tag_header.composition_time & (1 << 23) != 0 {
-                let sign_extend_mask = 0xff_ff << 23;
-                // Sign extend the value
-                tag_header.composition_time |= sign_extend_mask
-            }
+            tag_header.composition_time = read_i24(reader)?;
         }
 
         Ok(tag_header)
@@ -198,6 +221,20 @@ impl Marshal<Result<BytesMut, FlvMuxerError>> for VideoTagHeader {
     fn marshal(&self) -> Result<BytesMut, FlvMuxerError> {
         let mut writer = BytesWriter::default();
 
+        if self.is_enhanced {
+            let byte_1st =
+                ENHANCED_VIDEO_TAG_HEADER | (self.frame_type << 4) | self.video_packet_type;
+            writer.write_u8(byte_1st)?;
+            if let Some(fourcc) = self.fourcc {
+                writer.write(&fourcc)?;
+            }
+            if self.video_packet_type == define::enhanced_video_packet_type::CODED_FRAMES {
+                write_i24(&mut writer, self.composition_time)?;
+            }
+
+            return Ok(writer.extract_current_bytes());
+        }
+
         let byte_1st = self.frame_type << 4 | self.codec_id;
         writer.write_u8(byte_1st)?;
 
@@ -205,14 +242,107 @@ impl Marshal<Result<BytesMut, FlvMuxerError>> for VideoTagHeader {
             || self.codec_id == define::AvcCodecId::HEVC as u8
         {
             writer.write_u8(self.avc_packet_type)?;
-
-            let mut cts = self.composition_time;
-            for _ in 0..3 {
-                writer.write_u8((cts & 0xFF) as u8)?;
-                cts >>= 8;
-            }
+            write_i24(&mut writer, self.composition_time)?;
         }
 
         Ok(writer.extract_current_bytes())
+    }
+}
+
+fn read_i24(reader: &mut BytesReader) -> Result<i32, FlvDemuxerError> {
+    let mut value = 0;
+    for _ in 0..3 {
+        value = (value << 8) + reader.read_u8()? as i32;
+    }
+    if value & (1 << 23) != 0 {
+        value |= 0xff_ff << 23;
+    }
+    Ok(value)
+}
+
+fn write_i24(writer: &mut BytesWriter, value: i32) -> Result<(), FlvMuxerError> {
+    writer.write_u8(((value >> 16) & 0xff) as u8)?;
+    writer.write_u8(((value >> 8) & 0xff) as u8)?;
+    writer.write_u8((value & 0xff) as u8)?;
+    Ok(())
+}
+
+pub fn normalize_legacy_hevc_video_tag(data: BytesMut) -> BytesMut {
+    if data.len() < 5 {
+        return data;
+    }
+
+    let flags = data[0];
+    if flags & ENHANCED_VIDEO_TAG_HEADER != 0
+        || flags & VIDEO_PACKET_TYPE_MASK != define::AvcCodecId::HEVC as u8
+    {
+        return data;
+    }
+
+    let frame_type = flags >> 4;
+    let packet_type = data[1];
+    let enhanced_packet_type = match packet_type {
+        define::avc_packet_type::AVC_SEQHDR => define::enhanced_video_packet_type::SEQUENCE_START,
+        define::avc_packet_type::AVC_NALU => define::enhanced_video_packet_type::CODED_FRAMES,
+        define::avc_packet_type::AVC_EOS => define::enhanced_video_packet_type::SEQUENCE_END,
+        value => value & VIDEO_PACKET_TYPE_MASK,
+    };
+
+    let mut output = BytesMut::with_capacity(data.len() + 3);
+    output
+        .extend_from_slice(&[ENHANCED_VIDEO_TAG_HEADER | (frame_type << 4) | enhanced_packet_type]);
+    output.extend_from_slice(&define::fourcc::HVC1);
+
+    match packet_type {
+        define::avc_packet_type::AVC_SEQHDR | define::avc_packet_type::AVC_EOS => {
+            output.extend_from_slice(&data[5..]);
+        }
+        define::avc_packet_type::AVC_NALU => {
+            output.extend_from_slice(&data[2..]);
+        }
+        _ => {
+            output.extend_from_slice(&data[2..]);
+        }
+    }
+
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_legacy_hevc_sequence_header_to_enhanced_hvc1() {
+        let input = BytesMut::from(&b"\x1c\x00\x00\x00\x00\x01\x02"[..]);
+        let output = normalize_legacy_hevc_video_tag(input);
+
+        assert_eq!(&output[..], &b"\x90hvc1\x01\x02"[..]);
+    }
+
+    #[test]
+    fn normalizes_legacy_hevc_coded_frame_to_enhanced_hvc1() {
+        let input = BytesMut::from(&b"\x2c\x01\x00\x00\x05\x00\x00\x00\x02\xab\xcd"[..]);
+        let output = normalize_legacy_hevc_video_tag(input);
+
+        assert_eq!(
+            &output[..],
+            &b"\xa1hvc1\x00\x00\x05\x00\x00\x00\x02\xab\xcd"[..]
+        );
+    }
+
+    #[test]
+    fn parses_enhanced_hvc1_coded_frame() {
+        let mut reader = BytesReader::new(BytesMut::from(&b"\xa1hvc1\x00\x00\x05"[..]));
+        let header = VideoTagHeader::unmarshal(&mut reader).unwrap();
+
+        assert!(header.is_enhanced);
+        assert_eq!(header.frame_type, define::frame_type::INTER_FRAME);
+        assert_eq!(header.codec_id, define::AvcCodecId::HEVC as u8);
+        assert_eq!(
+            header.video_packet_type,
+            define::enhanced_video_packet_type::CODED_FRAMES
+        );
+        assert_eq!(header.composition_time, 5);
     }
 }

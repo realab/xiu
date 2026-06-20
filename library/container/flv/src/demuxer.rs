@@ -5,10 +5,14 @@ use crate::{
 
 use {
     super::{
-        define::{aac_packet_type, avc_packet_type, tag_type, AvcCodecId, FlvData, SoundFormat},
+        define::{
+            aac_packet_type, avc_packet_type, enhanced_video_packet_type, tag_type, AvcCodecId,
+            FlvData, SoundFormat,
+        },
         errors::FlvDemuxerError,
         mpeg4_aac::Mpeg4AacProcessor,
         mpeg4_avc::Mpeg4AvcProcessor,
+        mpeg4_hevc::Mpeg4HevcProcessor,
     },
     byteorder::BigEndian,
     bytes::BytesMut,
@@ -114,12 +118,14 @@ impl FlvDemuxerVideoData {
 #[derive(Default)]
 pub struct FlvVideoTagDemuxer {
     avc_processor: Mpeg4AvcProcessor,
+    hevc_processor: Mpeg4HevcProcessor,
 }
 
 impl FlvVideoTagDemuxer {
     pub fn new() -> Self {
         Self {
             avc_processor: Mpeg4AvcProcessor::new(),
+            hevc_processor: Mpeg4HevcProcessor::new(),
         }
     }
     pub fn demux(
@@ -149,6 +155,29 @@ impl FlvVideoTagDemuxer {
                         data,
                     };
                     //print!("flv demux video payload length {}\n", video_data.data.len());
+                    return Ok(Some(video_data));
+                }
+                _ => {}
+            }
+        }
+        if tag_header.codec_id == AvcCodecId::HEVC as u8 {
+            match tag_header.video_packet_type {
+                avc_packet_type::AVC_SEQHDR => {
+                    self.hevc_processor
+                        .decoder_configuration_record_load(&mut reader)?;
+
+                    return Ok(None);
+                }
+                avc_packet_type::AVC_NALU | enhanced_video_packet_type::CODED_FRAMES_X => {
+                    let data = self.hevc_processor.h265_mp4toannexb(&mut reader)?;
+
+                    let video_data = FlvDemuxerVideoData {
+                        codec_id: AvcCodecId::HEVC as u8,
+                        pts: timestamp as i64 + tag_header.composition_time as i64,
+                        dts: timestamp as i64,
+                        frame_type: tag_header.frame_type,
+                        data,
+                    };
                     return Ok(Some(video_data));
                 }
                 _ => {}

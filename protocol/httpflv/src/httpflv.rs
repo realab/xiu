@@ -17,6 +17,7 @@ use {
     },
     tokio::sync::mpsc,
     xflv::amf0::amf0_writer::Amf0Writer,
+    xflv::flv_tag_header::normalize_legacy_hevc_video_tag,
     xflv::muxer::{FlvMuxer, HEADER_LENGTH},
 };
 
@@ -169,6 +170,7 @@ impl HttpFlv {
                 (data, timestamp, tag_type::AUDIO)
             }
             FrameData::Video { timestamp, data } => {
+                let data = normalize_legacy_hevc_video_tag(data);
                 if let Some(sender) = &self.statistic_data_sender {
                     let statistic_video_data = StatisticData::Video {
                         uuid: Some(self.subscriber_id),

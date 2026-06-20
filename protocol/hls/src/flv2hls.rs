@@ -1,13 +1,19 @@
 use {
-    super::{define::FlvDemuxerData, errors::MediaError, m3u8::M3u8}, bytes::BytesMut, config::HlsConfig, xflv::{
-        define::{frame_type, FlvData},
+    super::{define::FlvDemuxerData, errors::MediaError, m3u8::M3u8},
+    bytes::BytesMut,
+    config::HlsConfig,
+    streamhub::{
+        define::{StreamHubEvent, StreamHubEventSender},
+        stream::StreamIdentifier,
+    },
+    xflv::{
+        define::{frame_type, AvcCodecId, FlvData},
         demuxer::{FlvAudioTagDemuxer, FlvVideoTagDemuxer},
     },
-    streamhub::{define::{StreamHubEventSender, StreamHubEvent}, stream::StreamIdentifier},
     xmpegts::{
         define::{epsi_stream_type, MPEG_FLAG_IDR_FRAME},
         ts::TsMuxer,
-    }
+    },
 };
 
 pub struct Flv2HlsRemuxer {
@@ -33,7 +39,6 @@ pub struct Flv2HlsRemuxer {
     app_name: String,
     stream_name: String,
     aof_ratio: i64,
-
 }
 
 impl Flv2HlsRemuxer {
@@ -47,20 +52,18 @@ impl Flv2HlsRemuxer {
         let audio_pid = ts_muxer
             .add_stream(epsi_stream_type::PSI_STREAM_AAC, BytesMut::new())
             .unwrap();
-        let video_pid = ts_muxer
-            .add_stream(epsi_stream_type::PSI_STREAM_H264, BytesMut::new())
-            .unwrap();
-        
+        let video_pid = 0;
+
         let duration = hls_config
-            .as_ref() 
+            .as_ref()
             .and_then(|config| config.fragment)
             .unwrap_or(5);
-        
+
         let aof_ratio = hls_config
-            .as_ref() 
+            .as_ref()
             .and_then(|config| config.aof_ratio)
             .unwrap_or(5);
-        
+
         Self {
             video_demuxer: FlvVideoTagDemuxer::new(),
             audio_demuxer: FlvAudioTagDemuxer::new(),
@@ -78,7 +81,7 @@ impl Flv2HlsRemuxer {
 
             video_pid,
             audio_pid,
-        
+
             m3u8_handler: M3u8::new(duration, app_name.clone(), stream_name.clone(), hls_config),
             event_producer,
             app_name,
@@ -141,6 +144,12 @@ impl Flv2HlsRemuxer {
             FlvDemuxerData::Video { data } => {
                 pts = data.pts;
                 dts = data.dts;
+                if self.video_pid == 0 {
+                    self.video_pid = self.ts_muxer.add_stream(
+                        flv_video_codec_to_ts_stream_type(data.codec_id),
+                        BytesMut::new(),
+                    )?;
+                }
                 pid = self.video_pid;
                 payload.extend_from_slice(&data.data[..]);
 
@@ -176,8 +185,14 @@ impl Flv2HlsRemuxer {
             let data = self.ts_muxer.get_data();
 
             if let Some(segment) = self.m3u8_handler.segments.back() {
-                let identifier = StreamIdentifier::Rtmp { app_name: self.app_name.clone(), stream_name: self.stream_name.clone() };
-                let hub_event = StreamHubEvent::OnHls { identifier: identifier.clone(), segment: segment.clone() };
+                let identifier = StreamIdentifier::Rtmp {
+                    app_name: self.app_name.clone(),
+                    stream_name: self.stream_name.clone(),
+                };
+                let hub_event = StreamHubEvent::OnHls {
+                    identifier: identifier.clone(),
+                    segment: segment.clone(),
+                };
                 if let Some(producer) = self.event_producer.clone() {
                     if let Err(err) = producer.send(hub_event) {
                         log::error!("send notify on_hls event error: {}", err);
@@ -208,6 +223,13 @@ impl Flv2HlsRemuxer {
 
     pub fn clear_files(&mut self) -> Result<(), MediaError> {
         self.m3u8_handler.clear()
+    }
+}
+
+fn flv_video_codec_to_ts_stream_type(codec_id: u8) -> u8 {
+    match codec_id {
+        id if id == AvcCodecId::HEVC as u8 => epsi_stream_type::PSI_STREAM_H265,
+        _ => epsi_stream_type::PSI_STREAM_H264,
     }
 }
 #[cfg(test)]

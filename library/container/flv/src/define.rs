@@ -19,6 +19,22 @@ pub mod avc_packet_type {
     pub const AVC_EOS: u8 = 2;
 }
 
+pub mod enhanced_video_packet_type {
+    pub const SEQUENCE_START: u8 = 0;
+    pub const CODED_FRAMES: u8 = 1;
+    pub const SEQUENCE_END: u8 = 2;
+    pub const CODED_FRAMES_X: u8 = 3;
+    pub const METADATA: u8 = 4;
+    pub const MPEG2TS_SEQUENCE_START: u8 = 5;
+}
+
+pub mod fourcc {
+    pub const AVC1: [u8; 4] = *b"avc1";
+    pub const AVC3: [u8; 4] = *b"avc3";
+    pub const HEV1: [u8; 4] = *b"hev1";
+    pub const HVC1: [u8; 4] = *b"hvc1";
+}
+
 pub mod frame_type {
     /*
         1: keyframe (for AVC, a seekable frame)
@@ -58,6 +74,20 @@ pub mod h264_nal_type {
     pub const H264_NAL_SPS: u8 = 7;
     pub const H264_NAL_PPS: u8 = 8;
     pub const H264_NAL_AUD: u8 = 9;
+}
+
+pub mod h265_nal_type {
+    pub const H265_NAL_VPS: u8 = 32;
+    pub const H265_NAL_SPS: u8 = 33;
+    pub const H265_NAL_PPS: u8 = 34;
+
+    pub fn is_irap(nal_type: u8) -> bool {
+        (16..=23).contains(&nal_type)
+    }
+
+    pub fn is_parameter_set(nal_type: u8) -> bool {
+        matches!(nal_type, H265_NAL_VPS | H265_NAL_SPS | H265_NAL_PPS)
+    }
 }
 #[derive(Debug, Clone, Serialize, Default)]
 pub enum AacProfile {

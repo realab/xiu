@@ -41,6 +41,7 @@ impl RtmpCooker {
             codec_id: 7,
             avc_packet_type: 0,
             composition_time: 0,
+            ..VideoTagHeader::defalut()
         };
         let tag_header_data = video_tag_header.marshal()?;
 
@@ -77,6 +78,7 @@ impl RtmpCooker {
             codec_id: 7,
             avc_packet_type: 1,
             composition_time: 0,
+            ..VideoTagHeader::defalut()
         };
         let tag_header_data = video_tag_header.marshal()?;
 

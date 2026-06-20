@@ -2,11 +2,11 @@ use {
     //https://rustcc.cn/article?id=6dcbf032-0483-4980-8bfe-c64a7dfb33c7
     anyhow::Result,
     clap::{value_parser, Arg, Command},
+    config::Config,
     env_logger_extend::logger::{Logger, Rotate},
     std::{env, str::FromStr},
     tokio::signal,
     xiu::service::Service,
-    config::Config, 
 };
 
 // #[tokio::main(flavor = "current_thread")]
@@ -147,6 +147,7 @@ async fn main() -> Result<()> {
         };
         let hls_port = match matches.get_one::<usize>("hls") {
             Some(val) => *val,
+            None if rtmp_port > 0 => 8081,
             None => 0,
         };
         let log_level = match matches.get_one::<String>("log") {
